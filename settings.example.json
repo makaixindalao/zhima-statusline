@@ -1,0 +1,41 @@
+{
+  "version": 4,
+  "lines": [
+    [
+      {
+        "id": "head",
+        "type": "custom-command",
+        "commandPath": "$HOME/.config/ccstatusline/segments.sh head",
+        "preserveColors": true,
+        "timeout": 2000
+      }
+    ],
+    [
+      {
+        "id": "usage",
+        "type": "custom-command",
+        "commandPath": "$HOME/.config/ccstatusline/segments.sh usage",
+        "preserveColors": true,
+        "timeout": 1000
+      }
+    ],
+    []
+  ],
+  "flexMode": "full-minus-40",
+  "compactThreshold": 60,
+  "colorLevel": 2,
+  "defaultPaddingSide": "both",
+  "inheritSeparatorColors": false,
+  "globalBold": false,
+  "gitCacheTtlSeconds": 5,
+  "minimalistMode": false,
+  "powerline": {
+    "enabled": false,
+    "separators": [""],
+    "separatorInvertBackground": [false],
+    "startCaps": [],
+    "endCaps": [],
+    "autoAlign": false,
+    "continueThemeAcrossLines": false
+  }
+}
