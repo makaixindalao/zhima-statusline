@@ -25,6 +25,12 @@
 BAR_WIDTH="${CCSL_BAR_WIDTH:-10}"
 BRANCH_MAX="${CCSL_BRANCH_MAX:-24}"
 
+# 第二行排版预算 = terminal_width - WIDTH_MARGIN，要和 settings.json 的 flexMode
+# 保持一致：ccstatusline 按 flexMode 算出有效宽度后，超宽的行直接带省略号截尾
+# （full = 终端宽 -6，full-minus-40 = -40）。这里比它再留 2 列冗余。
+WIDTH_MARGIN="${CCSL_WIDTH_MARGIN:-8}"
+FALLBACK_COLS="${CCSL_FALLBACK_COLS:-80}"   # terminal_width 字段缺失时的兜底
+
 # 四档灰阶（256 色）。数字越大越亮，可用环境变量覆盖。
 # 底槽刻意留在最暗一档：它一亮，进度条的填充部分就不突出了。
 LABEL_COLOR="${CCSL_LABEL_COLOR:-252}"    # Context / 5h / 7d 等字样
@@ -84,6 +90,7 @@ EOF
 usage)
     exec jq -r \
       --argjson w "$BAR_WIDTH" \
+      --argjson margin "$WIDTH_MARGIN" --argjson fbcols "$FALLBACK_COLS" \
       --arg label "$LABEL_COLOR" --arg meta "$META_COLOR" \
       --arg chrome "$CHROME_COLOR" --arg track "$TRACK_COLOR" '
       def esc:     ([27] | implode);
@@ -93,6 +100,7 @@ usage)
       def chrome:  sgr("38;5;" + $chrome);
       def track:   sgr("38;5;" + $track);
       def reset:   sgr("0");
+      def bold:    sgr("1");
 
       # jq 里 "x" * 0 求值为 null 而非空串，必须显式守卫
       def rep($s; $n): if $n > 0 then ($s * $n) else "" end;
@@ -100,42 +108,83 @@ usage)
       # 百分比右对齐到 3 字符宽，避免 9%->10% 时整行左右抖动
       def pad3($s): rep(" "; 3 - ($s | length)) + $s;
 
-      # 距 resets_at 还有多久，紧凑写法：4d5h / 2h13m / 47m / now
-      def countdown($at):
+      # 距 resets_at 还有多久，紧凑写法：4d5h / 2h13m / 47m / now。
+      # 只出文本不带颜色，长度要参与下面的排版预算计算。
+      def cdtext($at):
         if ($at == null) then ""
         else
           (($at - now) | floor) as $t
-          | " " + meta
-            + ( if   $t <= 0     then "↻now"
-                elif $t >= 86400 then "↻\($t/86400|floor)d\((($t%86400)/3600)|floor)h"
-                elif $t >= 3600  then "↻\($t/3600|floor)h\((($t%3600)/60)|floor)m"
-                else                  "↻\($t/60|floor)m"
-                end )
-            + reset
+          | if   $t <= 0     then "↻now"
+            elif $t >= 86400 then "↻\($t/86400|floor)d\((($t%86400)/3600)|floor)h"
+            elif $t >= 3600  then "↻\($t/3600|floor)h\((($t%3600)/60)|floor)m"
+            else                  "↻\($t/60|floor)m"
+            end
         end;
 
       # claude-hud 配色：上下文 绿->黄->红；额度窗口 蓝->品红->红
       def ctx_color($p):   if $p >= 85 then sgr("31") elif $p >= 60 then sgr("33") else sgr("32") end;
       def usage_color($p): if $p >= 85 then sgr("31") elif $p >= 60 then sgr("35") else sgr("34") end;
 
-      def seg($name; $v; $at; $palette):
-        if ($v == null) then empty
-        else
-          (if $v < 0 then 0 elif $v > 100 then 100 else $v end) as $c
-          | ($c | floor)              as $p
-          | (($c / 100 * $w) | round) as $filled
-          | (if $palette == "ctx" then ctx_color($p) else usage_color($p) end) as $col
-          | lbl + $name + " " + reset
-            + $col + rep("█"; $filled)
-            + track + rep("░"; $w - $filled)
-            + $col + " " + pad3($p | tostring) + "%" + reset
-            + countdown($at)
-        end;
+      # 可用列数。terminal_width 由 ccstatusline 注入（它自己从 Claude Code 的
+      # statusline JSON 拿），字段缺失时退回 $fbcols 保守估算。
+      ((.terminal_width // $fbcols) - $margin) as $budget
 
-      [ seg("Context"; .context_window.used_percentage;        null;                             "ctx")
-      , seg("5h";      .rate_limits.five_hour.used_percentage; .rate_limits.five_hour.resets_at; "usage")
-      , seg("7d";      .rate_limits.seven_day.used_percentage; .rate_limits.seven_day.resets_at; "usage")
-      ] | join(chrome + " │ " + reset)
+      | [ { long: "Context", short: "Ctx", palette: "ctx",
+            v: .context_window.used_percentage,        at: null }
+        , { long: "5h",      short: "5h",  palette: "usage",
+            v: .rate_limits.five_hour.used_percentage, at: .rate_limits.five_hour.resets_at }
+        , { long: "7d",      short: "7d",  palette: "usage",
+            v: .rate_limits.seven_day.used_percentage, at: .rate_limits.seven_day.resets_at }
+        ]
+        | map(select(.v != null)
+              | .pct = (if .v < 0 then 0 elif .v > 100 then 100 else .v end)
+              | .cd  = cdtext(.at))                                    as $segs
+
+      | if ($segs | length) == 0 then "" else
+
+        # 一段的可见宽度：名字 +[空格+进度条]+ 空格 + 右对齐3位 + "%" +[空格+倒计时]
+        def seg_width($p): . as $s
+          | ((if $p.short then $s.short else $s.long end) | length)
+            + (if $p.bar > 0 then 1 + $p.bar else 0 end)
+            + 5
+            + (if ($p.cd and ($s.cd | length) > 0) then 1 + ($s.cd | length) else 0 end);
+
+        # 整行宽度，含 n-1 个 " │ " 分隔符
+        def line_width($p):
+          ($segs | map(seg_width($p)) | add) + 3 * (($segs | length) - 1);
+
+        def render($p):
+          $segs | map(
+            . as $s
+            | ($s.pct | floor)                                                        as $n
+            | (if $s.palette == "ctx" then ctx_color($n) else usage_color($n) end)     as $col
+            | lbl + (if $p.short then $s.short else $s.long end) + reset
+              + ( if $p.bar > 0
+                  then ((($s.pct / 100 * $p.bar) | round) as $filled
+                        | " " + $col + rep("█"; $filled) + track + rep("░"; $p.bar - $filled))
+                  else "" end )
+              # 快满的窗口把百分比加粗顶出来，这是最该被一眼看到的数字
+              + $col + (if $n >= 90 then bold else "" end)
+              + " " + pad3($n | tostring) + "%" + reset
+              + ( if ($p.cd and ($s.cd | length) > 0)
+                  then " " + meta + $s.cd + reset else "" end )
+          ) | join(chrome + " │ " + reset);
+
+        # 放不下就逐级瘦身，顺序是「先砍装饰、后砍信息」：进度条变短 ->
+        # Context 缩成 Ctx -> 丢掉倒计时 -> 进度条彻底不要。
+        # 百分比在任何一档里都保留，它是整行唯一不能丢的东西。
+        # （ccstatusline 超宽是直接带省略号截尾的，砍掉的正好是排在最右的 7d。）
+        [ { bar: $w, short: false, cd: true  }
+        , { bar: 8,  short: false, cd: true  }
+        , { bar: 8,  short: true,  cd: true  }
+        , { bar: 6,  short: true,  cd: true  }
+        , { bar: 6,  short: true,  cd: false }
+        , { bar: 4,  short: true,  cd: false }
+        , { bar: 0,  short: true,  cd: false }
+        ] as $plans
+        | ( [ $plans[] | select(line_width(.) <= $budget) ] | first ) as $fit
+        | render($fit // ($plans | last))
+        end
     '
     ;;
 *)

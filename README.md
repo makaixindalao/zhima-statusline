@@ -58,6 +58,14 @@ chmod +x ~/.config/ccstatusline/segments.sh
 "statusLine": { "type": "command", "command": "ccstatusline", "padding": 0, "refreshInterval": 10 }
 ```
 
+还要确认 ccstatusline 的 `flexMode` 是 `"full"`：
+
+```json
+"flexMode": "full"
+```
+
+**这一项不是可选的。** ccstatusline 默认的 `full-minus-40` 会把可用宽度算成"终端宽度 − 40"，超出的行直接带省略号截尾——120 列的终端只剩 80 列可用，第二行的尾巴（也就是 7d 那一段的百分比和倒计时）会被吃掉。`"full"` 只扣 6 列。
+
 重开终端生效。
 
 ## 可调项
@@ -66,8 +74,10 @@ chmod +x ~/.config/ccstatusline/segments.sh
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `CCSL_BAR_WIDTH` | `10` | 进度条格数 |
+| `CCSL_BAR_WIDTH` | `10` | 进度条格数（最宽一档，放不下会自动缩） |
 | `CCSL_BRANCH_MAX` | `24` | 分支名显示上限，超出截断 |
+| `CCSL_WIDTH_MARGIN` | `8` | 第二行排版预算 = 终端宽度 − 此值，见下节 |
+| `CCSL_FALLBACK_COLS` | `80` | `terminal_width` 字段缺失时按多宽估算 |
 | `CCSL_LABEL_COLOR` | `252` | `Context` / `5h` / `7d` 字样 |
 | `CCSL_META_COLOR` | `245` | `↻` 倒计时 |
 | `CCSL_CHROME_COLOR` | `244` | `│` 分隔符、`[ ]`、`git:( )` |
@@ -76,6 +86,22 @@ chmod +x ~/.config/ccstatusline/segments.sh
 颜色是 256 色序号，越大越亮。**底槽刻意留在最暗一档**——它一亮，填充的 `█` 就不突出，进度条会糊成一片。
 
 阈值配色照搬 claude-hud：上下文 绿 → 黄(≥60%) → 红(≥85%)，额度窗口 蓝 → 品红(≥60%) → 红(≥85%)。
+
+## 窄终端下的排版降级
+
+第二行完整形态约 78 列。放不下时**不截尾**，而是按下面的顺序自己瘦身，先砍装饰、后砍信息——**百分比在任何一档都保留**，它是整行唯一不能丢的东西：
+
+| 预算 | 形态 | 示例 |
+|---|---|---|
+| ≥ 78 | 完整 | `Context ████░░░░░░  37% │ 5h ████░░░░░░  42% ↻1h48m │ 7d ████████░░  83% ↻4d4h` |
+| ≥ 72 | 进度条缩到 8 格 | `Context ███░░░░░  37% │ 5h ███░░░░░  42% ↻1h48m │ 7d ███████░  83% ↻4d4h` |
+| ≥ 62 | `Context` → `Ctx`，条缩到 6 格 | `Ctx ██░░░░  37% │ 5h ███░░░  42% ↻1h48m │ 7d █████░  83% ↻4d4h` |
+| ≥ 49 | 丢掉倒计时 | `Ctx ██░░░░  37% │ 5h ███░░░  42% │ 7d █████░  83%` |
+| ≥ 28 | 只剩数字 | `Ctx  37% │ 5h  42% │ 7d  83%` |
+
+预算 = `terminal_width`（ccstatusline 从 Claude Code 的 statusline JSON 里拿到后注入给自定义命令）− `CCSL_WIDTH_MARGIN`。默认的 `8` 比 `flexMode: "full"` 实扣的 6 列多留 2 列冗余；**改了 `flexMode` 就要同步改这个值**，否则脚本以为塞得下、ccstatusline 照样截。
+
+另外，任何一段到 **90%** 以上，它的百分比会加粗——快满的窗口得能一眼扫到。
 
 ## 降级行为
 
@@ -111,6 +137,8 @@ chmod +x ~/.config/ccstatusline/segments.sh
 - **jq 里 `"x" * 0` 求值为 `null` 而不是空串**，重复字符必须显式守卫，否则 0% 的进度条会整段变 `null`。
 - **git 段自己调 git**，没用 ccstatusline 的 `git-branch` / `git-status` widget——widget 之间必然被 `defaultSeparator` 隔开，拼不出 `git:(main*)` 这种紧凑形态。一个 4500 文件的仓库实测 `git status --porcelain` 只要 10~30ms。
 - **百分比右对齐到 3 字符宽**，否则 9% → 10% 时整行会左右抖。
+- **ccstatusline 的 `flexMode` 决定的不只是 flex 分隔符**，还是整行的截断阈值：`renderSingleLine()` 末尾拿 `resolveEffectiveTerminalWidth()` 的结果跟行宽比，超了就 `truncateStyledText(..., { ellipsis: true })`。默认值 `full-minus-40` 在这里等于白扣 40 列。
+- **排版预算来自 `terminal_width` 字段**，这个键是 ccstatusline 转发时现加的（`{ ...context.data, terminal_width }`），Claude Code 原始 payload 里也有同名字段。手工 `echo '{...}' | segments.sh usage` 调试时没有它，会退回 `CCSL_FALLBACK_COLS`。
 - **项目名取 `workspace.project_dir` 的 basename**，没用 ccstatusline 的 `current-working-dir` widget——它在 `segments=1` 时会硬编码拼出 `.../myproject` 的省略号前缀，没有开关可关。
 
 ## 致谢
