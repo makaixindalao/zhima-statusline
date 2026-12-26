@@ -148,4 +148,4 @@ chmod +x ~/.config/ccstatusline/segments.sh
 
 ## License
 
-MIT
+[MITNC-1.1](LICENSE) (MIT + No Capture License)
